@@ -191,7 +191,7 @@
         crate: AU14CrateWorkTools
       - cost: 380
         crate: AU14CrateCivilianClothingRandom
-      - cost: 2000
+      - cost: 10
         crate: RMCCrateSuppliesCrayons
     - name: Weapons
       entries:
