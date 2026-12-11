@@ -18,7 +18,7 @@
   - type: MobThresholds
     thresholds:
       0: Alive
-      375: Dead
+      900: Dead
   - type: MobStateActions
     actions:
       Alive:
