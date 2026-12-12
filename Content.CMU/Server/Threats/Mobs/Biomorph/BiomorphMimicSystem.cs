@@ -444,7 +444,6 @@ public sealed partial class BiomorphMimicSystem : EntitySystem
         if (!TryComp(disguised, out LanguageComponent? languages))
             return;
 
-        languages.Preset = null;
         _language.SetDefaultLanguage((disguised, languages), english);
         _language.SetLanguage((disguised, languages), english);
     }
