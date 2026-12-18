@@ -104,6 +104,7 @@
     raffle:
       settings: short
   - type: MeleeWeapon
+    widePrimary: true
     soundHit:
       collection: XenoGrowl
       params:

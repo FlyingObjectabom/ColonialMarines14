@@ -3,6 +3,7 @@
 
 import argparse
 from collections import defaultdict, deque
+import html
 import json
 import math
 import os
@@ -32,7 +33,7 @@ LANE_LIMIT = 30 * 60
 # A split piece this short costs more in setup and runner slots than it saves.
 MIN_SPLIT_SECONDS = 10 * 60
 ACCOUNT_SLOTS = 20
-POOL_RUN_LIMIT = 15  # CMU14: match the workflow's per-run gameplay limit.
+POOL_RUN_LIMIT = 8  # CMU14: match the workflow's per-run gameplay limit.
 
 
 def load_json(path, default=None):
@@ -57,10 +58,16 @@ def git(*args):
 def history_inputs(state):
     provenance = load_json(state / "provenance.json", {})
     result = {}
-    for kind in ("baseline", "latest", "trusted"):
+    # CMU14: one downloaded run may be both latest and baseline, or also trusted.
+    # Validate the metadata independently for each role even when the file is shared.
+    sources = {}
+    for kind in ("latest", "baseline", "trusted"):
         meta = provenance.get(kind, {}) if isinstance(provenance, dict) else {}
-        data = load_json(state / "imports" / kind / "history.json", {})
-        if not isinstance(data, dict) or not isinstance(meta, dict):
+        if not isinstance(meta, dict) or not isinstance(meta.get("id"), int):
+            continue
+        source = sources.setdefault(meta["id"], kind)
+        data = load_json(state / "imports" / source / "history.json", {})
+        if not isinstance(data, dict):
             continue
         if (data.get("schema") != SCHEMA or data.get("run_id") != str(meta.get("id"))
                 or data.get("head_sha") != meta.get("head_sha")
@@ -295,9 +302,14 @@ def priority_fixtures(record, affected, failures=()):
         if isinstance(seconds, (int, float)) and math.isfinite(seconds) and seconds >= 0:
             durations[fixture] += seconds
     result = list(dict.fromkeys(failed))[:8]
+    # CMU14: a broad dependency hint would launch two test hosts in nearly every
+    # group. Only pay that startup cost for narrow changes or known failures.
+    relevant = set(affected) & durations.keys()
+    if len(relevant) > 8 or (len(relevant) > 2 and len(relevant) * 2 > len(durations)):
+        return result
     elapsed = record.get("seconds", 0)
     budget = elapsed * 0.25 if isinstance(elapsed, (int, float)) and math.isfinite(elapsed) else 0
-    for fixture in sorted(set(affected) & durations.keys(), key=lambda f: durations[f]):
+    for fixture in sorted(relevant, key=lambda f: (durations[f], f)):
         if fixture not in result and len(result) < 8 and durations[fixture] <= budget:
             result.append(fixture)
             budget -= durations[fixture]
@@ -505,6 +517,43 @@ def split_heavy(shards, records, current_fixtures=None, partial_records=None):
     return result
 
 
+def gameplay_lanes(shards):
+    """Share setup for short queued groups without reducing the first wave of parallelism."""
+    lanes = [[group] for group in shards]
+    if len(lanes) <= POOL_RUN_LIMIT:
+        return lanes
+
+    def duration(schedule):
+        slots = [0] * POOL_RUN_LIMIT
+        for lane in schedule:
+            slot = slots.index(min(slots))
+            slots[slot] += sum(group["seconds"] for group in lane)
+        return max(slots)
+
+    split = {parent_group(group["name"]) for group in shards if PART.fullmatch(group["name"])}
+
+    def measured(group):
+        return not group["cold"] and group["rank"] != 0 and parent_group(group["name"]) not in split
+
+    # Never serialize a failed or newly numbered group. Keep at least ten minutes
+    # of headroom under the 30-minute execution limit for the pair.
+    for index in reversed(range(POOL_RUN_LIMIT, len(lanes))):
+        extra, = lanes[index]
+        if not measured(extra) or extra["seconds"] >= MIN_SPLIT_SECONDS:
+            continue
+        before = duration(lanes)
+        for slot, lane in enumerate(lanes[:POOL_RUN_LIMIT]):
+            first = lane[0]
+            if len(lane) != 1 or not measured(first) or first["seconds"] + extra["seconds"] > LANE_BUDGET:
+                continue
+            candidate = lanes[:index] + lanes[index + 1:]
+            candidate[slot] = [first, extra]
+            if duration(candidate) <= before:
+                lanes = candidate
+                break
+    return lanes
+
+
 def plan_run(paths, shards):
     names = [shard.get("name", "") for shard in shards]
     if not names or len(names) != len(set(names)) or any(
@@ -611,9 +660,13 @@ def plan_run(paths, shards):
         unlisted = " & ".join(complement(expression) for expression in claimed)
         named = fallback["filter"]
         fallback["filter"] = f"({named}) | ({unlisted})" if named else unlisted
+    # CMU14: apply the nightly exclusion to named and catch-all groups before splitting.
+    nightly = Path(__file__).with_name("nightly-filter.txt").read_text(encoding="utf-8").strip()
+    regular = complement(nightly)
     for shard in shards:
         if not shard["filter"]:
             raise ValueError(f"Missing test filter for {shard['name']}")
+        shard["filter"] = f"({shard['filter']}) & {regular}"
     shards = split_heavy(shards, records, current_fixtures, partial_records)
     parents = sorted({parent_group(shard["name"]) for shard in shards if PART.fullmatch(shard["name"])})
     if parents:
@@ -631,14 +684,21 @@ def plan_run(paths, shards):
                 head_sha=os.environ.get("CI_HEAD_SHA", source_sha), run_id=os.environ.get("GITHUB_RUN_ID", "local"),
                 shards=shards, unit_priority=unit_priority, selected=dict(selected),
                 gameplay_admission="pool" if dedicated_pool else "standard", notes=notes)
-    save_json(state / "plan.json", data)
+    # '+' cannot occur in a shard ID. Keep observations and filters separate.
+    lanes = ["+".join(group["name"] for group in lane) for lane in gameplay_lanes(shards)]
     selected["matrix"] = {"lane": [
-        dict(name=shard["name"], index=index, total=len(shards))
-        for index, shard in enumerate(shards, 1)
+        dict(name=name, index=index, total=len(lanes))
+        for index, name in enumerate(lanes, 1)
     ]}
+    notes.extend(f"Shared runner: {name}." for name in lanes if "+" in name)
+    save_json(state / "plan.json", data)
     selected["reason"] += " " + " ".join(notes)
-    write_summary("\n| Gameplay group | Estimated minutes |\n| --- | ---: |\n" +
-                  "".join(f"| {shard['name']} | {shard['seconds'] / 60:.1f} |\n" for shard in shards))
+    write_summary("### Test plan\n\n"
+                  f"Unit tests and **{len(shards)} gameplay shards on {len(lanes)} runners**.\n\n"
+                  "<details><summary>Shard estimates and scheduling notes</summary>\n\n"
+                  "| Gameplay shard | Estimate |\n| --- | ---: |\n" +
+                  "".join(f"| `{shard['name']}` | {shard['seconds'] / 60:.1f} min |\n" for shard in shards) +
+                  "\n" + "\n".join(f"- {note}" for note in notes) + "\n\n</details>\n")
     return selected
 
 
@@ -746,22 +806,33 @@ def execute_group(settings, priority, output, runner=run_tests):
 def execute(args):
     state = Path(args.state).resolve()
     plan = load_json(state / "plan.json")
+    output = state / "observations"
     if args.unit:
         settings = dict(name="unit", assembly="bin/Content.Tests/Content.Tests.dll", filter="", timeout=720)
-        priority = plan["unit_priority"]
-    else:
-        group = next(shard for shard in plan["shards"] if shard["name"] == args.lane)
-        if not group["filter"]:
-            raise ValueError("An empty gameplay filter would run the entire assembly")
-        os.chdir("bin/Content.IntegrationTests")
-        priority = group["priority"]
-        settings = {k: v for k, v in group.items() if k not in ("priority", "rank", "seconds", "cold", "slot")}
-        settings.update(assembly="Content.IntegrationTests.dll", timeout=LANE_LIMIT)
+        return execute_group(settings, plan["unit_priority"], output)
+
     deadline = os.environ.get("CI_LANE_DEADLINE")
-    if not args.unit and deadline is not None and float(deadline) - time.time() < LANE_LIMIT:
+    if deadline is not None and float(deadline) - time.time() < LANE_LIMIT:
         print("::error::Gameplay setup overran before tests started.", flush=True)
         return 1
-    return execute_group(settings, priority, state / "observations")
+
+    groups = {shard["name"]: shard for shard in plan["shards"]}
+    os.chdir("bin/Content.IntegrationTests")
+    end = time.monotonic() + LANE_LIMIT
+    failed = 0
+    for name in args.lane.split("+"):
+        group = groups[name]
+        if not group["filter"]:
+            raise ValueError("An empty gameplay filter would run the entire assembly")
+        remaining = math.ceil(end - time.monotonic())
+        if remaining <= 0:
+            print(f"::error::{name}: execution budget exhausted before launch.", flush=True)
+            return 1
+        settings = dict(group, assembly="Content.IntegrationTests.dll", timeout=remaining)
+        # Preserve each group's own evidence, even if an earlier group failed.
+        status = execute_group(settings, group["priority"], output)
+        failed = failed or status
+    return failed
 
 
 SHARD_CATALOG = Path(__file__).with_name("ci-shards.json")
@@ -775,34 +846,54 @@ def collect(args):
             or any(selected.get(key) is not True for key in ("build", "unit", "gameplay"))
             or not isinstance(plan.get("shards"), list)):
         print("::error::The test plan is missing or invalid; completeness cannot be verified.", flush=True)
+        write_summary("The test plan is missing or invalid. Test counts are unavailable.\n")
         return 1
     records = {p.stem: load_json(p, {}) for p in (state / "observations").glob("*.json")}
     required = {group["name"] for group in json.loads(SHARD_CATALOG.read_text())}
     planned = [group["name"] for group in plan["shards"]]
     expected = set(planned)
     missing = required - expected
+    shard_count = len(expected | required)
     issues = [f"Missing configured shard: {name}" for name in sorted(missing)]
     if len(expected) != len(planned):
         issues.append("Duplicate shard names in the test plan")
     expected.add("unit")
-    rows = []
+    totals = {"unit": 0, "gameplay": 0}
+    verified_shards = 0
     for name in sorted(expected):
         record = records.get(name)
         counters = record.get("counters", {}) if isinstance(record, dict) else {}
         executed = counters.get("executed") if isinstance(counters, dict) else None
         empty = name == "tests_unlisted" and isinstance(record, dict) and record.get("empty") is True
         if not isinstance(record, dict) or not record:
-            result = "Missing evidence"
-        elif record.get("reused") or record.get("valid") is not True or not successful_observation(record, empty):
-            result = "Failed or incomplete evidence"
-        else:
-            result = "No unassigned tests" if empty else "Passed"
-        if result in ("Missing evidence", "Failed or incomplete evidence"):
-            issues.append(f"{name}: {result.lower()}")
-        rows.append(f"| {name} | {result} | {executed if isinstance(executed, int) else '-'} |\n")
+            issues.append(f"{name}: missing evidence")
+            continue
+        if record.get("reused"):
+            issues.append(f"{name}: results belong to an earlier run")
+            continue
+        if record.get("valid") is not True or not successful_observation(record, empty):
+            reason = "incomplete or failed test results"
+            if record.get("timed_out"):
+                reason = "test execution timed out"
+            elif isinstance(counters, dict) and type(counters.get("failed")) is int and counters["failed"] > 0:
+                reason = f"failed tests: {counters['failed']:,}"
+            issues.append(f"{name}: {reason}")
+        elif name != "unit":
+            verified_shards += 1
+        if type(executed) is int and executed > 0:
+            totals["unit" if name == "unit" else "gameplay"] += executed
     complete = not issues
+    summary = ("| Unit tests run | Gameplay tests run | Gameplay shards verified |\n"
+               "| ---: | ---: | ---: |\n"
+               f"| {totals['unit']:,} | {totals['gameplay']:,} | {verified_shards} / {shard_count} |\n")
     if issues:
-        write_summary("### Test coverage evidence\n\n| Group | Result | Executed |\n| --- | --- | ---: |\n" + "".join(rows))
+        summary += "\nCounts reflect the results received.\n\n**Coverage issues**\n\n"
+        items = [f"<li>{html.escape(issue)}</li>" for issue in issues]
+        summary += "<ul>\n" + "\n".join(items[:5]) + "\n</ul>\n"
+        if len(items) > 5:
+            summary += (f"\n<details><summary>{len(items) - 5} more coverage issues</summary>\n<ul>\n"
+                        + "\n".join(items[5:]) + "\n</ul>\n</details>\n")
+    write_summary(summary)
     for issue in issues:
         print(f"::error::{issue}", flush=True)
     data = {key: plan.get(key) for key in ("schema", "source_sha", "source_tree", "head_sha", "run_id")}
