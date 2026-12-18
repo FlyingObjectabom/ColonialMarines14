@@ -3,9 +3,6 @@ using Content.Server.Chat.Systems;
 using Content.Server._RMC14.Language.Systems;
 using Content.Server.Polymorph.Components;
 using Content.Server.Polymorph.Systems;
-using Content.Shared._RMC14.Language.Components;
-using Content.Shared._RMC14.Language.Prototypes;
-using Content.Shared._RMC14.Marines;
 using Content.Shared._RMC14.Marines.Skills;
 using Content.Shared._RMC14.Weapons.Ranged.IFF;
 using Content.Shared._RMC14.Xenonids.Parasite;
@@ -258,7 +255,6 @@ public sealed partial class BiomorphMimicSystem : EntitySystem
         Dirty(disguisedUid, tracker);
 
         ApplyProfile(disguisedUid, profile);
-        // Preserve learned languages but switch the disguise to colony-common English.
         _language.CopyLanguages(mimic.Owner, disguisedUid);
         ApplyDisguiseLanguages(disguisedUid, profile);
 
@@ -424,6 +420,7 @@ public sealed partial class BiomorphMimicSystem : EntitySystem
         if (profile.IsTribal) EnsureComp<TribalComponent>(disguised);
     }
 
+<<<<<<< HEAD
     private void ApplyDisguiseLanguages(EntityUid disguised, BiomorphAssimilationProfile profile)
     {
         ProtoId<LanguagePrototype> english = "English";
@@ -459,6 +456,8 @@ public sealed partial class BiomorphMimicSystem : EntitySystem
         Dirty(disguised, jobPrefix);
     }
 
+=======
+>>>>>>> parent of 896f5a0a9c (yeah play)
     private void ApplyFactions(EntityUid disguised, IEnumerable<string> factions)
     {
         if (!TryComp(disguised, out NpcFactionMemberComponent? npc))

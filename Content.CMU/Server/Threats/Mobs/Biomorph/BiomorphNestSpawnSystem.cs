@@ -7,8 +7,10 @@ using Robust.Shared.Timing;
 namespace Content.Server.CMU14.Threats.Mobs.Biomorph;
 
 /// <summary>
-///     Each flesh nest independently spawns one non-mimic abomination on its
-///     own fixed randomized 3–5 minute interval.
+///     Global flesh-nest spawning. Every tick picks one random nest and spawns
+///     one non-mimic abomination at it. The base interval is 4 minutes with one
+///     nest, and each additional nest reduces the interval by 5 seconds, floored
+///     at 60 seconds.
 /// </summary>
 public sealed partial class BiomorphNestSpawnSystem : EntitySystem
 {
@@ -17,8 +19,11 @@ public sealed partial class BiomorphNestSpawnSystem : EntitySystem
     [Dependency] private IGameTiming _timing = default!;
     [Dependency] private SharedTransformSystem _transform = default!;
 
-    public const int MinNestIntervalSeconds = 180;
-    public const int MaxNestIntervalSeconds = 300;
+    /// <summary>Base interval with one nest placed.</summary>
+    public static readonly TimeSpan BaseInterval = TimeSpan.FromSeconds(240);
+
+    /// <summary>Minimum spawn interval regardless of nest count.</summary>
+    public static readonly TimeSpan MinInterval = TimeSpan.FromSeconds(60);
 
     public static readonly EntProtoId[] SpawnPool =
     {
@@ -27,36 +32,47 @@ public sealed partial class BiomorphNestSpawnSystem : EntitySystem
         "AU14BiomorphSkitter"
     };
 
-    public override void Initialize()
-    {
-        SubscribeLocalEvent<BiomorphFleshNestComponent, ComponentStartup>(OnNestStartup);
-    }
+    /// <summary>Seconds subtracted from the interval per extra nest beyond the first.</summary>
+    public const double SecondsPerExtraNest = 5.0;
 
-    private void OnNestStartup(Entity<BiomorphFleshNestComponent> ent, ref ComponentStartup args)
-    {
-        ent.Comp.SpawnInterval = TimeSpan.FromSeconds(
-            _random.Next(MinNestIntervalSeconds, MaxNestIntervalSeconds + 1));
-        ent.Comp.NextSpawnAt = _timing.CurTime + ent.Comp.SpawnInterval;
-        Dirty(ent);
-    }
+    private TimeSpan _nextSpawnAt;
 
     public override void Update(float frameTime)
     {
         TimeSpan now = _timing.CurTime;
 
+        if (_nextSpawnAt > now)
+            return;
+
+        var nests = new List<EntityUid>();
         EntityQueryEnumerator<BiomorphFleshNestComponent> query
             = EntityQueryEnumerator<BiomorphFleshNestComponent>();
-        while (query.MoveNext(out EntityUid uid, out BiomorphFleshNestComponent? nest))
+        while (query.MoveNext(out EntityUid uid, out _))
         {
-            if (nest.NextSpawnAt > now)
-                continue;
-
-            EntProtoId proto = _random.Pick(SpawnPool);
-            MapCoordinates coords = _transform.GetMapCoordinates(uid);
-            Spawn(proto, coords);
-
-            nest.NextSpawnAt = now + nest.SpawnInterval;
-            Dirty(uid, nest);
+            nests.Add(uid);
         }
+
+        if (nests.Count == 0)
+        {
+            // No nests in the world; idle out the base interval before
+            // checking again. Avoids re-querying every frame.
+            _nextSpawnAt = now + BaseInterval;
+
+            return;
+        }
+
+        // Each extra nest beyond the first shaves 3 seconds off the interval, floored at 30 s.
+        int extraNests = nests.Count - 1;
+        double intervalSeconds = Math.Max(MinInterval.TotalSeconds,
+            BaseInterval.TotalSeconds
+            - extraNests * SecondsPerExtraNest);
+        TimeSpan interval = TimeSpan.FromSeconds(intervalSeconds);
+
+        EntityUid chosen = _random.Pick(nests);
+        EntProtoId proto = _random.Pick(SpawnPool);
+        MapCoordinates coords = _transform.GetMapCoordinates(chosen);
+        Spawn(proto, coords);
+
+        _nextSpawnAt = now + interval;
     }
 }

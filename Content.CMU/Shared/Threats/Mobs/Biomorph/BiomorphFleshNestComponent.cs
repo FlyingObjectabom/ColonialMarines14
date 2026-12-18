@@ -1,18 +1,11 @@
 using Robust.Shared.GameStates;
-using Robust.Shared.Serialization.TypeSerializers.Implementations.Custom;
 
 namespace Content.Shared.CMU14.Threats.Mobs.Biomorph;
 
 /// <summary>
-///     Holds this nest's independently randomized, fixed spawn interval and
-///     next spawn time.
+///     Marker on every flesh nest. Spawning is driven globally by
+///     AbominationNestSpawnSystem on the server — each placed nest contributes
+///     to the global spawn rate, but only one nest spawns per tick.
 /// </summary>
-[RegisterComponent, NetworkedComponent, AutoGenerateComponentState, AutoGenerateComponentPause]
-public sealed partial class BiomorphFleshNestComponent : Component
-{
-	[DataField, AutoNetworkedField]
-	public TimeSpan SpawnInterval;
-
-	[DataField(customTypeSerializer: typeof(TimeOffsetSerializer)), AutoNetworkedField, AutoPausedField]
-	public TimeSpan NextSpawnAt;
-}
+[RegisterComponent, NetworkedComponent]
+public sealed partial class BiomorphFleshNestComponent : Component;
