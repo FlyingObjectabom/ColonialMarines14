@@ -104,7 +104,6 @@
     raffle:
       settings: short
   - type: MeleeWeapon
-    widePrimary: true
     soundHit:
       collection: XenoGrowl
       params:
@@ -117,10 +116,7 @@
     angle: 0
     animation: RMCWeaponArcXenoClaw
     wideAnimationRotation: 90
-    widePrimary: true
-    damage:
-      types:
-        Slash: 29
+
   - type: FootstepModifier
     footstepSoundCollection:
       collection: XenoFootstepLarge
