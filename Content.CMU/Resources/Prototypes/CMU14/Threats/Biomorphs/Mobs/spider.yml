@@ -38,7 +38,7 @@
     baseWalkSpeed: 3.68
     baseSprintSpeed: 12.65
   - type: Prying
-    speedModifier: 0.2
+    speedModifier: 0.1667
     pryPowered: true
   - type: Fixtures
     fixtures:
