@@ -255,8 +255,8 @@ public sealed partial class BiomorphMimicSystem : EntitySystem
         Dirty(disguisedUid, tracker);
 
         ApplyProfile(disguisedUid, profile);
+        // Changing bodies preserves the mimic's learned languages, including Primitive.
         _language.CopyLanguages(mimic.Owner, disguisedUid);
-        ApplyDisguiseLanguages(disguisedUid, profile);
 
         // Mimics wearing human or animal skin are immune to xeno parasites —
         // the flesh underneath isn't compatible host material.
@@ -410,7 +410,6 @@ public sealed partial class BiomorphMimicSystem : EntitySystem
 
         ApplyFactions(disguised, profile.Factions);
         ApplyIffFactions(disguised, profile.IffFactions);
-        ApplyJobPrefix(disguised, profile);
         CopySkillsFromSource(disguised, profile);
         ApplyAppearance(disguised, profile.Appearance);
 
@@ -420,44 +419,6 @@ public sealed partial class BiomorphMimicSystem : EntitySystem
         if (profile.IsTribal) EnsureComp<TribalComponent>(disguised);
     }
 
-<<<<<<< HEAD
-    private void ApplyDisguiseLanguages(EntityUid disguised, BiomorphAssimilationProfile profile)
-    {
-        ProtoId<LanguagePrototype> english = "English";
-        _language.AddLanguage(disguised, english);
-
-        foreach (var language in profile.SpokenLanguages)
-            _language.AddLanguage(disguised, language, addUnderstood: false);
-
-        foreach (var language in profile.UnderstoodLanguages)
-            _language.AddLanguage(disguised, language, addSpoken: false);
-
-        if (profile.CurrentLanguage is { } current)
-            _language.AddLanguage(disguised, current);
-
-        if (profile.DefaultLanguage is { } colonyDefault)
-            _language.AddLanguage(disguised, colonyDefault);
-
-        if (!TryComp(disguised, out LanguageComponent? languages))
-            return;
-
-        _language.SetDefaultLanguage((disguised, languages), english);
-        _language.SetLanguage((disguised, languages), english);
-    }
-
-    private void ApplyJobPrefix(EntityUid disguised, BiomorphAssimilationProfile profile)
-    {
-        if (profile.JobPrefix is not { } prefix)
-            return;
-
-        var jobPrefix = EnsureComp<JobPrefixComponent>(disguised);
-        jobPrefix.Prefix = prefix;
-        jobPrefix.AdditionalPrefix = profile.AdditionalJobPrefix;
-        Dirty(disguised, jobPrefix);
-    }
-
-=======
->>>>>>> parent of 896f5a0a9c (yeah play)
     private void ApplyFactions(EntityUid disguised, IEnumerable<string> factions)
     {
         if (!TryComp(disguised, out NpcFactionMemberComponent? npc))
