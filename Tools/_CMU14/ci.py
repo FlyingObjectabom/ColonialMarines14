@@ -17,32 +17,68 @@ import time
 import xml.etree.ElementTree as ET
 
 
+def pr_paths():
+    """CMU14: compare both sides of renames against the actual test merge's first parent."""
+    from adaptive_ci import baseline_changes, git
+    try:
+        base, _ = git("rev-parse", "HEAD^1", "HEAD^2").splitlines()
+        return baseline_changes(base)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def docs_only(paths):
+    """CMU14: no runtime files, tooling, empty changes or uncertain diffs."""
+    return bool(paths) and all(re.fullmatch(r"(?:Docs/)?[^/]+\.md", path) for path in paths)
+
+
+def map_candidates(paths):
+    """Return candidate paths for the schema check, or None to scan the whole checkout."""
+    # CMU14: submodules can supply maps or schemas. Changes to how CI selects,
+    # checks out or validates maps must exercise the complete scan as well.
+    inputs = {
+        "RobustToolbox", "RSI.NET", ".gitmodules", ".github/scripts/validate_yamale.py",
+        ".github/workflows/ci.yml", ".github/workflows/build-test-debug.yml",
+        ".github/Schemas/mapfile_requirements.txt", ".github/Schemas/rga_requirements.txt",
+        "Tools/_CMU14/ci.py", "Tools/_CMU14/adaptive_ci.py",
+    }
+    if not isinstance(paths, list) or any(not isinstance(path, str) or not path for path in paths):
+        return None
+    if any(path in inputs or path.startswith("RobustToolbox/Schemas/") or Path(path).name == ".gitattributes"
+           for path in paths):
+        return None
+    # The validator applies its usual path pattern and ignores deleted files.
+    return paths
+
+
 def plan(args):
-    from adaptive_ci import baseline_changes, git, plan_run
+    from adaptive_ci import baseline_changes, plan_run, save_json
     paths = None
     if args.changes:
         try:
             paths = json.loads(Path(args.changes).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             pass
-    if paths is None and args.event in ("pull_request", "push", "merge_group"):
+    if paths is None and args.event == "pull_request":
+        paths = pr_paths()
+    elif paths is None and args.event in ("push", "merge_group"):
         try:
-            if args.event == "pull_request":
-                base, _ = git("rev-parse", "HEAD^1", "HEAD^2").splitlines()
-            else:
-                base = os.environ.get("CI_BASE_SHA", "")
-            paths = baseline_changes(base)
+            paths = baseline_changes(os.environ.get("CI_BASE_SHA", ""))
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
     shards = json.loads(Path(__file__).with_name("ci-shards.json").read_text(encoding="utf-8"))
     selected = plan_run(paths, shards)
+    state = Path(os.environ.get("CMU_CI_STATE", ".ci"))
+    # CMU14: a superseded master push can contain maps outside the most recent commit.
+    master = args.event == "push" and os.environ.get("GITHUB_REF") == "refs/heads/master"
+    save_json(state / "map-candidates.json", None if master else map_candidates(paths))
+    save_json(state / "changed-paths.json", paths)
     for key, value in selected.items():
         line = f"{key}={json.dumps(value, separators=(',', ':')) if not isinstance(value, str) else value}"
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                 output.write(line + "\n")
     print(selected["reason"], flush=True)
-    write_summary("### Test plan\n\n" + selected["reason"] + "\n")
 
 
 def write_summary(text):
@@ -283,7 +319,8 @@ def run_tests(args):
 
     elapsed = time.monotonic() - start
     observation = dict(valid=False, empty=False, seconds=elapsed, cases=[], first_failure_seconds=first_failure)
-    report = [f"### {args.name}\n", f"Elapsed: {elapsed:.1f}s; process exit: {status}.\n"]
+    report = []
+    details = []
     try:
         observation["cases"] = case_history(trx)
         valid, count, failures, slowest = read_results(trx)
@@ -296,12 +333,16 @@ def run_tests(args):
         report.append(counts + "\n")
         for name, detail in failures[:10]:
             # HTML escapes prevent test names/messages from becoming summary markup.
-            report.append(f"<details><summary>{html.escape(name)}</summary><pre>{html.escape(detail[:6000])}</pre></details>\n")
+            details.append(f"<details><summary>{html.escape(name)}</summary><pre>{html.escape(detail[:6000])}</pre></details>\n")
+        if len(failures) > 10:
+            details.append(f"Showing 10 of {len(failures)} failing cases. See the test results artifact for the rest.\n")
         if slowest:
-            report.append("\nSlowest cases:\n")
-            report.extend(f"- {seconds:.1f}s — {html.escape(name)}\n" for seconds, name in slowest)
+            details.append("<details><summary>Slowest cases</summary><ul>\n" +
+                           "".join(f"<li>{seconds:.1f}s — {html.escape(name)}</li>\n" for seconds, name in slowest) +
+                           "</ul></details>\n")
         if not valid and not (getattr(args, "allow_empty", False) and observation["empty"]):
-            report.append("\nTest evidence is failed, aborted, or empty.\n")
+            if not failures:
+                report.append("\nThe test run did not produce a complete passing result.\n")
             status = status or 1
     except (OSError, ET.ParseError, ValueError) as error:
         if logged:
@@ -323,7 +364,7 @@ def run_tests(args):
         if getattr(args, "allow_empty", False) and no_match:
             report.append("\nThe runner confirmed that this optional filter matched no tests.\n")
         else:
-            report.append(f"\nNo complete test evidence: {error}.\n")
+            report.append(f"\nNo complete test evidence: {html.escape(str(error))}.\n")
             status = status or 1
     if status:
         print("Last output (full log is retained):", flush=True)
@@ -338,11 +379,12 @@ def run_tests(args):
             "::error::Test execution failed, did not produce valid results, or timed out.",
             flush=True,
         )
-    report.append(f"\nResult: {'failed' if status else 'passed'}.\n")
     observation.update(status=status, valid=status == 0 and not observation["empty"])
     log.with_suffix(".json").write_text(json.dumps(observation), encoding="utf-8")
     if status:
-        write_summary("\n".join(report))
+        detail = {124: " timed out", 130: " interrupted"}.get(status, "")
+        heading = f"<h3>{html.escape(args.name)}{detail}</h3>\n"
+        write_summary("\n".join([heading, f"Duration **{elapsed:.1f}s** · Exit code **{status}**\n", *report, *details]) + "\n")
     return status
 
 
@@ -354,6 +396,7 @@ def main():
     signal.signal(signal.SIGTERM, interrupted)
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
+    sub.add_parser("scope")  # CMU14: classify before starting the build.
     planning = sub.add_parser("plan")
     planning.add_argument("--event", required=True)
     planning.add_argument("--changes")
@@ -365,6 +408,10 @@ def main():
     running.add_argument("--heartbeat", type=float, default=30)
     running.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.mode == "scope":
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print(f"docs={json.dumps(docs_only(pr_paths()))}", file=output)
+        return 0
     if args.mode == "plan":
         plan(args)
         return 0

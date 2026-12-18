@@ -5,6 +5,7 @@ using Content.Server._RMC14.TacticalMap;
 using Content.Server.Chat.Managers;
 using Content.Shared.CMU14.CCVar;
 using Content.Server.CMU14.Callsigns;
+using Content.Server.CMU14.Language;
 using Content.Shared.CMU14.Callsigns;
 using Content.Server.Chat.Systems;
 using Content.Server.Power.EntitySystems;
@@ -53,6 +54,7 @@ public sealed partial class ANPRCRadioSystem : EntitySystem
     [Dependency] private TunableFrequencySystem _tunable = default!;
     [Dependency] private IGameTiming _timing = default!;
     [Dependency] private IChatManager _chatManager = default!;
+    [Dependency] private MaskedVoiceSystem _maskedVoice = default!;
     [Dependency] private ANPRCCryptoSystem _crypto = default!;
     [Dependency] private ANPRCFrequencyPlanSystem _freqPlan = default!;
     [Dependency] private ANPRCGarbleSystem _garble = default!;
@@ -217,7 +219,10 @@ public sealed partial class ANPRCRadioSystem : EntitySystem
             // sidetone: the operator hears their own traffic back through the pack on
             // nets their headset can't receive, proof the message actually went out
             if (!covered && TryComp(wearer, out ActorComponent? selfActor))
+            { // CMU14
                 _netManager.ServerSendMessage(args.ChatMsg, selfActor.PlayerSession.Channel);
+                EntityManager.System<Content.Server.Administration.Logs.CMUIncidentSceneSystem>().RecordHeard(wearer, args.ChatMsg.Message);
+            }
         }
         else
         {
@@ -816,7 +821,7 @@ public sealed partial class ANPRCRadioSystem : EntitySystem
             return callsign.Callsign;
         }
 
-        return Name(source);
+        return _maskedVoice.GetMaskedName(source) ?? Name(source);
     }
 
     private static bool HasPreset(ANPRCRadioComponent radio, string channelId)

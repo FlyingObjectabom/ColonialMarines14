@@ -63,14 +63,20 @@ public sealed partial class AttachableHolderSystem
         if (!holder.Comp.Slots.TryGetValue(slotId, out var slot))
             return false;
 
+        // Replacing an attachment would detach it, even when field stripping is locked.
+        if (slot.Locked && TryGetAttachable(holder, slotId, out _))
+            return false;
+
         if (!TryComp<CMUSlingComponent>(attachable, out var sling))
             return _whitelist.IsWhitelistPass(slot.Whitelist, attachable);
 
         if (sling.Mount == CMUSlingMount.Sling)
         {
-            return slotId == CMUSlingSlot &&
-                   !slot.Locked &&
-                   holder.Comp.Slots.TryGetValue(CMUSlingRailSlot, out var railSlot) &&
+            if (slotId != CMUSlingSlot || slot.Locked || !_whitelist.IsWhitelistPass(slot.Whitelist, attachable))
+                return false;
+
+            // A prototype can explicitly provide a carry slot without adding a rail.
+            return !holder.Comp.Slots.TryGetValue(CMUSlingRailSlot, out var railSlot) ||
                    _whitelist.IsWhitelistPass(railSlot.Whitelist, attachable);
         }
 

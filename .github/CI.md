@@ -3,71 +3,101 @@
 <!-- CMU14: document the current CI workflow and its companion workflows. -->
 [CI](workflows/ci.yml) runs on pushes and pull requests targeting `master`,
 `staging`, or `stable`, and on merge queue entries. New revisions supersede
-active runs for the same non-draft PR. Push runs finish independently.
+active runs for the same non-draft PR. A newer push to `master` cancels its
+predecessor. Staging, stable and merge queue runs remain independent.
+
+A PR changing only Markdown files at the repository root or directly under
+`Docs/` checks line endings and reports Required Checks without compiling or
+starting test runners. Build compares the tested merge against its first parent
+and considers both sides of renames. Missing or empty diffs run the full suite.
+Pushes and merge queue entries always take the full path.
 
 ## Checks
 
 | Job | What it does |
 | --- | --- |
-| Build | Compiles once and publishes the source, test assemblies, and runtime artifacts. |
-| Source Guards | Checks source and dependency rules and creates the test plan alongside Build. |
-| YAML Linter | Validates prototypes against the compiled build. |
-| Asset Validation | Checks attribution, maps, and sprites after Build. |
-| Unit Tests and gameplay shards | Run the full suites after Build and Source Guards. They stop if YAML validation fails. |
-| Required Checks | Waits for the jobs and verifies fresh test evidence for every planned group. This is the aggregate verdict. |
+| Build | Checks source and engine pins, compiles once, and publishes the test plan and binaries. |
+| Validation | Starts alongside gameplay after Build. Runs the YAML linter first, then checks the CI tooling, unit tests, and assets. |
+| Gameplay shards | Restore the integration assembly and runtime after Build. Each shard reports its own test failures. |
+| Required Checks | Verifies job results and fresh evidence for every planned test group. |
 
-Documentation-only changes run the full suites too. Gameplay selectors live in
-[`ci-shards.json`](../Tools/_CMU14/ci-shards.json). The planner splits long
-groups and uses previous timings and failures to plan and prioritize work.
-The `mapping_and_diagnostics` shard also covers tests outside named groups.
+The gameplay planner splits long groups using recorded fixture timings.
+The serial gameplay group uses two fixture partitions when enough work is
+available. Each partition still uses one NUnit worker. Broad change hints
+skip the extra priority test process unless a fixture previously failed. The mapping and diagnostics group also covers
+new tests outside the named groups in [the shard catalog](../Tools/_CMU14/ci-shards.json).
+
+## PR runner use
+
+An ordinary successful PR update uses four non-integration jobs: Build, Validation, Required
+Checks, and Labels. The gameplay matrix can start as soon as the binaries are ready.
+Queued shards check the YAML step on admission before downloading the runtime. Active
+gameplay checks once a minute while the linter is pending. A confirmed YAML failure stops
+gameplay and skips the remaining validation steps.
+A failing preflight stops the gameplay matrix before it requests workers.
+Opening an issue allocates no runner for label maintenance. Changes to the label
+definitions on master sync them repository-wide, and maintainers can also
+dispatch Labels manually.
+
+[Labels](workflows/labels.yml) uses CI's requested event to run default-branch
+scripts. It checks the PR number, source repository, branch, commit and state
+against GitHub before updating metadata. Only data from the PR is fetched for
+sprite diffs and advisory comments. Test merge updates share that runner.
+Closing a PR supersedes its active CI run. The close event itself starts no
+tests, and Labels only needs a runner for test merge cleanup.
+
+The Rust map rules run in Validation for ready PRs targeting master. Changed
+maps on drafts use the path-filtered job in Nightly Integration Tests. To check
+both map trees manually, dispatch that workflow with `maps_only` enabled.
+
+## Nightly integration tests
+
+[Nightly Integration Tests](workflows/build-test-debug.yml) runs daily at 03:00 UTC
+and can be dispatched manually. The full post-map-init sweep loads game maps, grids,
+and shuttles. It shares the nightly runner with entity sweeps, localization, and
+antagonist ghost-role tests. Both workflows use [one shared filter](../Tools/_CMU14/nightly-filter.txt).
+Regular CI excludes that filter from every gameplay shard, including the catch-all.
+
+Nightly also checks every map against the engine's map schema. Regular CI uses
+the tested event diff, including newly added and renamed maps. It scans all maps
+on master pushes so changes from a cancelled predecessor remain covered. It
+also scans all maps if the diff is unavailable or validation inputs change.
 
 ## Gameplay capacity
 
-<!-- CMU14: distinguish the per-run gameplay limit from shared runner availability. -->
-`max-parallel: 15` lets one CI run execute up to 15 gameplay shards at once.
-It does not allocate runners or guarantee that the shards start together.
-The 20 standard `ubuntu-latest` slots are shared with other runs and jobs.
-If one run is using all 15 gameplay slots, five remain for other jobs. When
-that matrix is idle, other jobs can use all 20. There is no reservation.
+<!-- CMU14: cap concurrent jobs independently of the number of test groups. -->
+One CI run uses up to eight gameplay runners at once. When more groups are
+queued, a measured group under ten minutes can share a runner with one other
+group. The pair must fit a 20-minute estimate without increasing the predicted
+finish time. Failed, unmeasured and split groups stay separate. Each group
+keeps its own filters, test results and coverage checks.
+Multiple CI runs share the runner pool. With the optional
+`CMU_GAMEPLAY_RUNNER=cmu-gameplay-14` setting, gameplay uses the dedicated
+pool with the same per-run limit.
 
-With the optional `CMU_GAMEPLAY_RUNNER=cmu-gameplay-14` setting, gameplay uses
-a separate GitHub-hosted larger runner pool with up to 14 concurrent jobs
-across runs.
-
-## Gameplay queue time
-
-<!-- CMU14: separate runner wait from test execution when diagnosing time to green. -->
-Gameplay becomes eligible after Build and Source Guards finish. If a shard
-is queued with no runner assigned and fewer than 15 shards are running,
-the gameplay cap is not the bottleneck. The run shows which jobs are
-waiting, but not whether the shared pool is busy or GitHub is slow to
-provision runners.
-
-To diagnose PR time to green, use the CI run for the current PR revision.
-Record when Build and Source Guards both finished, when the first and last
-shards got runners, and when Required Checks passed. Read shard execution
-time separately from runner wait. Faster tests do not reduce the wait for
-an unassigned runner; queue delay on the last job to finish delays the
-required verdict.
+Measure queue delay from Build completion to runner assignment. Each shard's
+runner timeout starts after assignment. Paired groups share the 30-minute execution budget.
 
 Open the failing job for logs and artifacts. Gameplay checkpoint artifacts
 preserve progress for long-running shards if the final log is unavailable.
 
-<!-- CMU14: document which failures qualify for an automatic retry. -->
-[Retry interrupted CI](workflows/ci-retry-infra.yml) retries eligible
-infrastructure failures and GitHub-confirmed whole-job gameplay timeouts
-once. A failed gameplay step or recorded test failure blocks a whole-job
-timeout retry. Test execution timeouts and superseded PR runs are excluded.
-<!-- CMU14: scheduled cancellation is deferred until retry requests survive between scans.
-A scheduled watchdog requests cancellation if gameplay exceeds 35 minutes or
-its job exceeds 41 minutes. After GitHub confirms cancellation, it restarts the
-whole run once if no other job failed and the PR is still current. A cancellation
-that does not complete within two minutes needs manual attention. The watchdog
-runs from the default branch and needs an available standard runner.
--->
-The retry starts only after GitHub marks CI complete. A run that remains stuck
-in cancellation needs manual attention.
-Required Checks still requires fresh passing evidence for the retried shard. The
-[queue bouncer](workflows/ci-queue-bouncer.yml) cancels obsolete PR runs.
-[CI Failure Label](workflows/ci-failure-label.yml) tracks the latest completed
-Required Checks verdict for the current PR revision.
+<!-- CMU14: Required Checks is the CI verdict. -->
+If infrastructure fails, rerun the failed jobs manually in GitHub Actions.
+Required Checks verifies fresh passing evidence for each rerun shard.
+
+## Releases
+
+<!-- CMU14: one production dispatch and one test merge dispatch. -->
+[Publish](workflows/publish.yml) builds the client and both server platforms
+in parallel. Public builds prepare the SDK and optional audio during source
+checkout. Clean releases cache NuGet packages. Both release workflows build
+the packaging tool with the same release and platform flags as the content.
+Use `dry_run` to verify all three packages without updating the
+CDN, changelog or test merge labels. The optional [Changelog](workflows/update-changelog.yml)
+runs alongside packaging and posts its own Discord update after committing changes.
+
+[Publish Test Merge](workflows/publish-test-merge.yml) resolves the PRs and
+builds the same three platforms in parallel. The final runner reads the merged
+engine pin and verified packages using trusted release tools. It updates labels
+and announces the merged PRs only after the CDN confirms publication. Neither
+publisher needs to rebuild successful platforms to retry an upload.

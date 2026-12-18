@@ -6,6 +6,10 @@
   roundForce: UNISC
   roundRole: AU14JobUNISCRifleman
   roundComponents:
+  - type: TacticalMapIcon
+    icon:
+      sprite: /Textures/_RMC14/Interface/map_blips.rsi
+      state: private
   - type: AssignSquad
     whitelist:
       tags:
@@ -95,6 +99,9 @@
     gloves: AU14PVEHandsInsulatedBlackMarine
     suitstorage: RMCWeaponRifleM54CMK1
   storage:
+    outerClothing:
+    - CMMagazineRifleM54CMK1AP
+    - CMMagazineRifleM54CMK1AP 
     back:
     - BedrollFolded
     - CMMRE

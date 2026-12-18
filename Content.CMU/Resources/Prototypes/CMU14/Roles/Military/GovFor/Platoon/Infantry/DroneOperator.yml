@@ -6,12 +6,12 @@
   name: cmu-job-name-govfordroneoperator
   description: cmu-job-description-govfordroneoperator
   icon: "AU14JobIconGovRifleman"
-  spawnMenuRoleName: cmu-spawn-role-drone-operator-govfor 
+  spawnMenuRoleName: cmu-spawn-role-drone-operator-govfor
   startingGear: CMUGearGOVFORDroneOperator
   dummyStartingGear: CMUGearGOVFORDroneOperatorDummy
   playTimeTracker: CMUJobGOVFORDroneOperator
   accessGroups:
-  - AU14GovforSquad
+  - AU14GovforEngineer
 
 - type: job
   abstract: true
@@ -117,6 +117,7 @@
   - MasksRMCPVE
   - HeadwearRMCPVE
   - HelmetGarbsRMCPVE
+  - AccessoriesRMCPVE
   - PaperworkRMC
   - RecreationalRMC
   - CannedDrinksAU14
@@ -147,7 +148,7 @@
   startingGear: CMUGearOPFORDroneOperator
   dummyStartingGear: CMUGearOPFORDroneOperatorDummy
   accessGroups:
-  - AU14OpforSquad
+  - AU14OpforEngineer
   ignoreAllegiance: true
   useLoadoutOfJob: CMUJobGOVFORDroneOperator
 
